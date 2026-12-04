@@ -1,0 +1,1395 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Chevrolet Cobalt 3D • GPS & AI Vision Navigator</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Three.js (r128) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <!-- TensorFlow.js + COCO-SSD for live camera car & person detection -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+    <!-- Inter Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+
+    <style>
+        :root {
+            --bg-dark: #090b10;
+            --glass-bg: rgba(13, 17, 26, 0.78);
+            --glass-border: rgba(148, 163, 184, 0.22);
+            --accent-sky: #38bdf8;
+            --sand-amber: #e6a84c;
+        }
+
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: var(--bg-dark);
+            color: #f8fafc;
+        }
+
+        #scene-canvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            z-index: 1;
+        }
+
+        /* Hidden video & analysis canvas used for automatic background AI object detection */
+        #camera-feed,
+        #ai-scratch-canvas {
+            position: fixed;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .glass-panel {
+            background: var(--glass-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        }
+
+        .hud-layer {
+            transition: opacity 0.24s ease, transform 0.24s ease;
+        }
+
+        .hud-hidden {
+            opacity: 0 !important;
+            pointer-events: none !important;
+            transform: translateY(8px);
+        }
+
+        .speed-sign-badge {
+            width: 58px;
+            height: 58px;
+            border-radius: 9999px;
+            background: #f8fafc;
+            border: 5px solid #ef4444;
+            color: #0f172a;
+            font-weight: 900;
+            font-size: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+        }
+
+        .speed-sign-alert {
+            animation: pulseAlert 0.65s infinite alternate;
+            border-color: #f97316;
+        }
+
+        @keyframes pulseAlert {
+            from { transform: scale(1); }
+            to { transform: scale(1.08); }
+        }
+
+        ::-webkit-scrollbar {
+            width: 4px;
+            height: 4px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.35);
+            border-radius: 9999px;
+        }
+    </style>
+</head>
+<body>
+    <!-- Fullscreen 3D Road & Chevrolet Cobalt Canvas -->
+    <canvas id="scene-canvas"></canvas>
+
+    <!-- Hidden rear camera video stream & AI inference canvas so road view stays unobstructed -->
+    <video id="camera-feed" autoplay playsinline muted></video>
+    <canvas id="ai-scratch-canvas"></canvas>
+
+    <!-- TOP NAVIGATION & GPS TELEMETRY BAR -->
+    <header id="top-hud" class="hud-layer fixed top-0 left-0 right-0 z-20 p-3 sm:p-4 flex flex-col items-center gap-2 pointer-events-none">
+        <div class="w-full max-w-2xl glass-panel rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 pointer-events-auto flex items-center justify-between gap-3">
+            <!-- Distance (М) & Street / GPS Status -->
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-sky-500/15 border border-sky-400/40 flex flex-col items-center justify-center shrink-0">
+                    <svg class="w-5 h-5 text-sky-300" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6" />
+                    </svg>
+                </div>
+                <div class="min-w-0">
+                    <div class="flex items-baseline gap-1.5">
+                        <span id="hud-distance-m" class="text-lg sm:text-xl font-black tracking-tight text-white">0</span>
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">М</span>
+                        <span id="hud-ai-pill" class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 truncate">
+                            AI Авто: 0 • Люди: 0
+                        </span>
+                    </div>
+                    <p id="hud-street-name" class="text-xs text-slate-300 font-medium truncate">
+                        Ожидание GPS • Движение только по геоданным
+                    </p>
+                </div>
+            </div>
+
+            <!-- GPS Status & Current Speed (КМ/Ч) -->
+            <div class="flex items-center gap-2 shrink-0">
+                <button id="gps-status-btn" type="button" title="Статус GPS" class="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700/80 flex items-center gap-1.5 text-left">
+                    <span id="gps-indicator-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="gps-status-label" class="text-[10px] font-bold uppercase tracking-wide text-slate-200">GPS</span>
+                </button>
+
+                <div class="px-3 py-1.5 rounded-xl bg-slate-950/95 border border-slate-700/80 flex flex-col items-center justify-center min-w-[66px]">
+                    <span id="hud-speed-kmh" class="text-xl sm:text-2xl font-black leading-none text-white">0</span>
+                    <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 mt-0.5">КМ/Ч</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Proximity Alert Banner for Saved Radar / Speed Sign or Nearby AI Object -->
+        <div id="alert-banner" class="hidden w-full max-w-2xl rounded-2xl px-4 py-2.5 bg-gradient-to-r from-amber-600/95 to-rose-600/95 border border-amber-200/50 shadow-2xl flex items-center justify-between gap-3 pointer-events-auto">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <span id="alert-icon" class="text-lg shrink-0">📡</span>
+                <div class="min-w-0">
+                    <div id="alert-title" class="text-xs sm:text-sm font-extrabold uppercase tracking-wide text-white truncate">Впереди объект</div>
+                    <div id="alert-subtitle" class="text-[11px] text-amber-100 font-medium truncate">Контроль скорости и дистанции</div>
+                </div>
+            </div>
+            <span id="alert-distance" class="px-2.5 py-1 rounded-lg bg-black/40 text-xs font-extrabold text-white shrink-0">0 м</span>
+        </div>
+
+        <!-- Subtle Toast -->
+        <div id="toast-box" class="opacity-0 transition-opacity duration-200 px-3.5 py-1.5 rounded-full bg-sky-400 text-slate-950 font-extrabold text-xs shadow-lg pointer-events-none">
+            Сохранено
+        </div>
+    </header>
+
+    <!-- LEFT QUICK SAVE CONTROLS FOR SPEED SIGNS (40/60/80) AND RADARS -->
+    <aside id="left-hud" class="hud-layer fixed left-3 sm:left-4 bottom-24 sm:bottom-28 z-20 flex flex-col gap-2 pointer-events-none">
+        <div class="glass-panel rounded-2xl p-2 pointer-events-auto flex flex-col gap-1.5">
+            <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1.5">Знак GPS</div>
+            <div class="flex items-center gap-1.5">
+                <button type="button" data-save-type="sign" data-limit="40" class="save-point-btn w-10 h-10 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-black text-white flex items-center justify-center">40</button>
+                <button type="button" data-save-type="sign" data-limit="60" class="save-point-btn w-10 h-10 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-black text-white flex items-center justify-center">60</button>
+                <button type="button" data-save-type="sign" data-limit="80" class="save-point-btn w-10 h-10 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-xs font-black text-white flex items-center justify-center">80</button>
+            </div>
+            <button type="button" data-save-type="radar" data-limit="60" class="save-point-btn w-full py-2 px-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-extrabold flex items-center justify-center gap-1.5">
+                <span>📡</span>
+                <span>+ Радар</span>
+            </button>
+        </div>
+    </aside>
+
+    <!-- RIGHT CAMERA & VIEW CONTROLS -->
+    <aside id="right-hud" class="hud-layer fixed right-3 sm:right-4 bottom-24 sm:bottom-28 z-20 flex flex-col gap-2 pointer-events-none">
+        <div class="glass-panel rounded-2xl p-1.5 pointer-events-auto flex flex-col gap-1.5">
+            <button id="btn-zoom-in" type="button" title="Приблизить" class="w-11 h-11 rounded-xl hover:bg-white/10 text-sky-300 flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+                </svg>
+            </button>
+            <button id="btn-zoom-out" type="button" title="Отдалить" class="w-11 h-11 rounded-xl hover:bg-white/10 text-sky-300 flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14" />
+                </svg>
+            </button>
+            <button id="btn-recenter-view" type="button" title="Центрировать камеру" class="w-11 h-11 rounded-xl hover:bg-white/10 text-sky-300 flex items-center justify-center">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v4m0 12v4M2 12h4m12 0h4" />
+                    <circle cx="12" cy="12" r="3" />
+                </svg>
+            </button>
+            <button id="btn-toggle-2d3d" type="button" title="Переключить 3D / 2D вид" class="w-11 h-11 rounded-xl bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-black flex items-center justify-center">
+                3D
+            </button>
+        </div>
+    </aside>
+
+    <!-- BOTTOM BAR (Menu, Sound, Speed Limit Sign, Hide HUD Hint) -->
+    <footer id="bottom-hud" class="hud-layer fixed bottom-0 left-0 right-0 z-20 p-3 sm:p-4 flex items-end justify-between pointer-events-none">
+        <div class="flex items-center gap-2 pointer-events-auto">
+            <button id="btn-open-drawer" type="button" title="Список сохранённых радаров и знаков" class="w-12 h-12 rounded-2xl glass-panel flex items-center justify-center text-sky-300 hover:bg-white/10">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+            </button>
+
+            <button id="btn-toggle-sound" type="button" title="Звуковые оповещения" class="w-12 h-12 rounded-2xl glass-panel flex items-center justify-center text-sky-300 hover:bg-white/10">
+                <svg id="icon-sound-on" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
+                </svg>
+                <svg id="icon-sound-off" class="w-6 h-6 hidden text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6" />
+                </svg>
+            </button>
+        </div>
+
+        <div class="pointer-events-auto flex flex-col items-end gap-1">
+            <span class="text-[10px] font-semibold text-slate-400 bg-slate-950/75 px-2.5 py-0.5 rounded-full border border-slate-800">
+                Тап по экрану — скрыть / показать всё
+            </span>
+            <div id="speed-limit-sign" class="speed-sign-badge">60</div>
+        </div>
+    </footer>
+
+    <!-- SAVED RADARS & SPEED SIGNS MODAL -->
+    <div id="points-modal" class="fixed inset-0 z-30 bg-black/75 backdrop-blur-sm hidden items-end sm:items-center justify-center p-3 sm:p-4">
+        <div class="w-full max-w-md max-h-[85vh] overflow-y-auto glass-panel rounded-3xl p-5 text-white">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div>
+                    <h2 class="text-base font-extrabold text-white">Память GPS: Радары и Знаки</h2>
+                    <p class="text-xs text-amber-300/90 font-medium">Chevrolet Cobalt • Госномер 10 Q 476 BQ</p>
+                </div>
+                <button id="btn-close-modal" type="button" class="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold">✕</button>
+            </div>
+
+            <div class="mt-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Сохранённые точки (<span id="saved-points-count">0</span>)
+                    </span>
+                    <button id="btn-clear-all-points" type="button" class="text-xs font-bold text-rose-400 hover:text-rose-300">
+                        Очистить всё
+                    </button>
+                </div>
+                <div id="saved-points-list" class="space-y-2 max-h-60 overflow-y-auto pr-1"></div>
+            </div>
+
+            <div class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 space-y-1">
+                <div>GPS координаты: <span id="modal-gps-coords" class="text-emerald-400 font-semibold">Ожидание сигнала...</span></div>
+                <div>Камера ИИ: <span id="modal-ai-status" class="text-sky-300 font-semibold">Запуск камеры...</span></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * APPLICATION STATE & CONSTANTS
+         * Strictly real GPS movement (no automatic self-driving simulation),
+         * sculpted black Chevrolet Cobalt with amber-sand tail lights and plate "10 Q 476 BQ",
+         * automatic rear camera AI detection (cars & people), and localStorage GPS memory.
+         */
+        const STORAGE_KEY = 'cobalt_fsd_gps_points_v1';
+        const EARTH_RADIUS_M = 6371000;
+
+        const state = {
+            hudVisible: true,
+            cameraMode3D: true,
+            zoom: 1.0,
+            yawOffset: 0,
+            pitchOffset: 0,
+            soundEnabled: true,
+
+            // Real GPS state (starts stationary at 0 km/h)
+            originLat: null,
+            originLon: null,
+            currentLat: null,
+            currentLon: null,
+            lastValidX: 0,
+            lastValidZ: 0,
+            totalDistanceM: 0,
+            speedKmh: 0,
+            headingRad: 0,
+            targetHeadingRad: 0,
+            speedLimitKmh: 60,
+            gpsStatus: 'searching', // 'searching' | 'active' | 'denied' | 'unavailable'
+
+            // Camera + COCO-SSD AI detection state
+            aiModel: null,
+            aiRunning: false,
+            aiReady: false,
+            detectedCars: 0,
+            detectedPeople: 0,
+            closestObjectMeters: null,
+
+            // Saved radars and speed signs
+            points: [],
+            activeAlertId: null
+        };
+
+        let scene, camera, renderer, clock;
+        let cobaltCarGroup;
+        let sandLightMat, brakeLightMat;
+        let detectedMeshesGroup;
+        let savedMarkersGroup;
+        let roadChunks = new Map();
+        let audioCtx = null;
+
+        /**
+         * CREATE UZBEK LICENSE PLATE TEXTURE ("10 Q 476 BQ")
+         */
+        function createUzbekPlateTexture(plateText = '10 Q 476 BQ') {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+
+            // White reflective plate background
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Thin dark border
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 6;
+            ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+            // Left UZ flag band
+            ctx.fillStyle = '#0099b5';
+            ctx.fillRect(14, 16, 56, 32);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(14, 48, 56, 32);
+            ctx.fillStyle = '#1eb53a';
+            ctx.fillRect(14, 80, 56, 32);
+
+            ctx.fillStyle = '#0f172a';
+            ctx.font = '900 22px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('UZ', 42, 105);
+
+            // Vertical divider
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(82, 16);
+            ctx.lineTo(82, 112);
+            ctx.stroke();
+
+            // Plate registration characters
+            ctx.fillStyle = '#090d16';
+            ctx.font = '900 58px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(plateText, 298, 66);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.anisotropy = 4;
+            texture.needsUpdate = true;
+            return texture;
+        }
+
+        /**
+         * BUILD DETAILED 3D BLACK CHEVROLET COBALT SEDAN (NOT A CUBE)
+         */
+        function buildChevroletCobalt3D() {
+            cobaltCarGroup = new THREE.Group();
+
+            // Glossy black metallic paint with clearcoat reflection
+            const blackPaintMat = new THREE.MeshPhysicalMaterial({
+                color: 0x08090c,
+                metalness: 0.88,
+                roughness: 0.14,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.08
+            });
+
+            // Subtle metallic trim / silver-chrome accents
+            const chromeMat = new THREE.MeshStandardMaterial({
+                color: 0xe2e8f0,
+                metalness: 0.92,
+                roughness: 0.18
+            });
+
+            // Dark tinted cabin glass
+            const glassMat = new THREE.MeshPhysicalMaterial({
+                color: 0x050811,
+                metalness: 0.85,
+                roughness: 0.08,
+                clearcoat: 1.0
+            });
+
+            // Gold Chevrolet bowtie emblem
+            const goldBowtieMat = new THREE.MeshStandardMaterial({
+                color: 0xfbbf24,
+                metalness: 0.8,
+                roughness: 0.25
+            });
+
+            // Signature amber-sand ("песочные") rear LED tail lights + red brake bar
+            sandLightMat = new THREE.MeshBasicMaterial({ color: 0xe6a84c });
+            brakeLightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+            const headlightMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
+
+            // Sculpted side profile of Chevrolet Cobalt sedan (+Z is forward, -Z is rear)
+            const profile = new THREE.Shape();
+            profile.moveTo(2.38, 0.34);                        // Front lower lip
+            profile.lineTo(2.42, 0.62);                        // Front bumper face
+            profile.quadraticCurveTo(2.36, 0.88, 2.04, 0.95);  // Front nose & hood leading edge
+            profile.lineTo(1.12, 1.06);                        // Sloped sculpted hood
+            profile.lineTo(0.36, 1.50);                        // A-pillar / windshield base
+            profile.quadraticCurveTo(-0.22, 1.55, -0.82, 1.48); // Sedan roofline
+            profile.lineTo(-1.48, 1.16);                       // C-pillar / rear window slope
+            profile.lineTo(-2.26, 1.12);                       // Tall Cobalt trunk decklid
+            profile.quadraticCurveTo(-2.39, 1.08, -2.40, 0.82); // Rear trunk edge
+            profile.lineTo(-2.40, 0.36);                       // Rear bumper
+            profile.lineTo(-1.86, 0.34);
+            profile.absarc(-1.45, 0.38, 0.42, 0, Math.PI, false); // Rear wheel arch
+            profile.lineTo(1.04, 0.34);                        // Rocker sill
+            profile.absarc(1.45, 0.38, 0.42, 0, Math.PI, false);  // Front wheel arch
+            profile.lineTo(2.38, 0.34);
+
+            const extrudeGeo = new THREE.ExtrudeGeometry(profile, {
+                steps: 2,
+                depth: 1.84,
+                bevelEnabled: true,
+                bevelThickness: 0.14,
+                bevelSize: 0.08,
+                bevelSegments: 4
+            });
+            extrudeGeo.translate(0, 0, -0.92);
+            extrudeGeo.rotateY(-Math.PI / 2);
+
+            const bodyMesh = new THREE.Mesh(extrudeGeo, blackPaintMat);
+            cobaltCarGroup.add(bodyMesh);
+
+            // Subtle edge highlight lines so dark contours read clearly on dark road
+            const contourLines = new THREE.LineSegments(
+                new THREE.EdgesGeometry(extrudeGeo, 26),
+                new THREE.LineBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.42 })
+            );
+            cobaltCarGroup.add(contourLines);
+
+            // Hood power creases
+            [-0.42, 0.42].forEach((xCrease) => {
+                const crease = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.05, 0.03, 1.15),
+                    blackPaintMat
+                );
+                crease.position.set(xCrease, 1.02, 1.65);
+                crease.rotation.x = 0.09;
+                cobaltCarGroup.add(crease);
+            });
+
+            // Windshield & rear window glass
+            const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.04, 0.94), glassMat);
+            frontGlass.position.set(0, 1.29, 0.74);
+            frontGlass.rotation.x = 0.54;
+            cobaltCarGroup.add(frontGlass);
+
+            const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.04, 0.84), glassMat);
+            rearGlass.position.set(0, 1.33, -1.15);
+            rearGlass.rotation.x = -0.45;
+            cobaltCarGroup.add(rearGlass);
+
+            // Side windows
+            const sideWinShape = new THREE.Shape();
+            sideWinShape.moveTo(0.95, 1.07);
+            sideWinShape.lineTo(0.34, 1.44);
+            sideWinShape.lineTo(-0.78, 1.43);
+            sideWinShape.lineTo(-1.34, 1.16);
+            sideWinShape.lineTo(0.95, 1.07);
+            const sideWinGeo = new THREE.ShapeGeometry(sideWinShape);
+            sideWinGeo.rotateY(-Math.PI / 2);
+
+            const leftGlass = new THREE.Mesh(sideWinGeo, glassMat);
+            leftGlass.position.x = 1.005;
+            const rightGlass = new THREE.Mesh(sideWinGeo, glassMat);
+            rightGlass.position.x = -1.005;
+            cobaltCarGroup.add(leftGlass, rightGlass);
+
+            // Front dual grille + chrome trim + gold bowtie + headlights
+            const upperGrille = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 0.08), chromeMat);
+            upperGrille.position.set(0, 0.80, 2.40);
+            const lowerGrille = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.20, 0.08), chromeMat);
+            lowerGrille.position.set(0, 0.57, 2.40);
+            const frontBowtie = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.10), goldBowtieMat);
+            frontBowtie.position.set(0, 0.70, 2.42);
+            cobaltCarGroup.add(upperGrille, lowerGrille, frontBowtie);
+
+            [-0.78, 0.78].forEach((xHead) => {
+                const hl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.22, 0.18), headlightMat);
+                hl.position.set(xHead, 0.82, 2.30);
+                hl.rotation.y = xHead > 0 ? 0.22 : -0.22;
+                cobaltCarGroup.add(hl);
+            });
+
+            // Rear trunk chrome bar, gold bowtie, Uzbek license plate "10 Q 476 BQ"
+            const rearChromeBar = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.05, 0.06), chromeMat);
+            rearChromeBar.position.set(0, 0.97, -2.39);
+            const rearBowtie = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.07), goldBowtieMat);
+            rearBowtie.position.set(0, 0.97, -2.40);
+            cobaltCarGroup.add(rearChromeBar, rearBowtie);
+
+            const plateMat = new THREE.MeshBasicMaterial({ map: createUzbekPlateTexture('10 Q 476 BQ') });
+            const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.16, 0.04), plateMat);
+            plateMesh.position.set(0, 0.80, -2.405);
+            cobaltCarGroup.add(plateMesh);
+
+            // Signature amber-sand ("песочные") rear LED tail lights on left & right rear corners
+            [-0.80, 0.80].forEach((xTail) => {
+                const angle = xTail > 0 ? -0.18 : 0.18;
+
+                const tailHousing = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.42, 0.36, 0.24),
+                    new THREE.MeshPhysicalMaterial({
+                        color: 0x38240c,
+                        roughness: 0.14,
+                        clearcoat: 1.0
+                    })
+                );
+                tailHousing.position.set(xTail, 0.93, -2.30);
+                tailHousing.rotation.y = angle;
+                cobaltCarGroup.add(tailHousing);
+
+                // Upper & lower sand-amber LED strips (#e6a84c)
+                const sandTop = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.10, 0.06), sandLightMat);
+                sandTop.position.set(xTail, 1.03, -2.41);
+                sandTop.rotation.y = angle;
+
+                const sandBottom = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.10, 0.06), sandLightMat);
+                sandBottom.position.set(xTail, 0.83, -2.41);
+                sandBottom.rotation.y = angle;
+
+                // Center red brake strip
+                const brakeCenter = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.07, 0.065), brakeLightMat);
+                brakeCenter.position.set(xTail, 0.93, -2.415);
+                brakeCenter.rotation.y = angle;
+
+                cobaltCarGroup.add(sandTop, sandBottom, brakeCenter);
+            });
+
+            // Warm sand-amber glow wash on ground behind tail lights
+            const sandGroundGlow = new THREE.Mesh(
+                new THREE.PlaneGeometry(2.6, 1.8),
+                new THREE.MeshBasicMaterial({
+                    color: 0xe6a84c,
+                    transparent: true,
+                    opacity: 0.2,
+                    side: THREE.DoubleSide,
+                    depthWrite: false
+                })
+            );
+            sandGroundGlow.rotation.x = -Math.PI / 2;
+            sandGroundGlow.position.set(0, 0.03, -3.15);
+            cobaltCarGroup.add(sandGroundGlow);
+
+            // Side mirrors & door handles
+            [-1.10, 1.10].forEach((xMirror) => {
+                const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.16), blackPaintMat);
+                mirror.position.set(xMirror, 1.08, 0.55);
+                cobaltCarGroup.add(mirror);
+
+                [0.12, -0.68].forEach((zHandle) => {
+                    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.18), chromeMat);
+                    handle.position.set(xMirror > 0 ? 1.01 : -1.01, 0.94, zHandle);
+                    cobaltCarGroup.add(handle);
+                });
+            });
+
+            // 4 wheels with tires, 5-spoke look rims, and brake calipers
+            const tireGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 24);
+            tireGeo.rotateZ(Math.PI / 2);
+            const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.25, 16);
+            rimGeo.rotateZ(Math.PI / 2);
+            const caliperMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+
+            [
+                [0.93, 0.36, 1.45],
+                [-0.93, 0.36, 1.45],
+                [0.93, 0.36, -1.45],
+                [-0.93, 0.36, -1.45]
+            ].forEach(([wx, wy, wz]) => {
+                const tire = new THREE.Mesh(tireGeo, new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 }));
+                tire.position.set(wx, wy, wz);
+                const rim = new THREE.Mesh(rimGeo, chromeMat);
+                rim.position.set(wx, wy, wz);
+                const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.10, 0.08), caliperMat);
+                caliper.position.set(wx > 0 ? wx + 0.09 : wx - 0.09, wy + 0.08, wz - 0.08);
+                cobaltCarGroup.add(tire, rim, caliper);
+            });
+
+            // Subtle ground halo around car
+            const haloRing = new THREE.Mesh(
+                new THREE.RingGeometry(2.7, 3.1, 48),
+                new THREE.MeshBasicMaterial({
+                    color: 0x38bdf8,
+                    transparent: true,
+                    opacity: 0.32,
+                    side: THREE.DoubleSide,
+                    depthWrite: false
+                })
+            );
+            haloRing.rotation.x = -Math.PI / 2;
+            haloRing.position.y = 0.025;
+            cobaltCarGroup.add(haloRing);
+
+            scene.add(cobaltCarGroup);
+        }
+
+        /**
+         * ROAD & DARK CITY ENVIRONMENT CHUNKS
+         */
+        function createRoadChunk(cx, cz) {
+            const group = new THREE.Group();
+            const blockSize = 96;
+            const roadWidth = 15;
+            group.position.set(cx * blockSize, 0, cz * blockSize);
+
+            const asphaltMat = new THREE.MeshBasicMaterial({ color: 0x161b26 });
+            const laneLineMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28 });
+
+            const roadNS = new THREE.Mesh(new THREE.PlaneGeometry(roadWidth, blockSize), asphaltMat);
+            roadNS.rotation.x = -Math.PI / 2;
+            roadNS.position.y = 0.01;
+            group.add(roadNS);
+
+            const roadEW = new THREE.Mesh(new THREE.PlaneGeometry(blockSize, roadWidth), asphaltMat);
+            roadEW.rotation.x = -Math.PI / 2;
+            roadEW.position.y = 0.01;
+            group.add(roadEW);
+
+            for (let z = -blockSize / 2 + 8; z < blockSize / 2 - 4; z += 12) {
+                const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 4.5), laneLineMat);
+                dash.rotation.x = -Math.PI / 2;
+                dash.position.set(0, 0.02, z);
+                group.add(dash);
+            }
+
+            const bldMat = new THREE.MeshStandardMaterial({
+                color: 0x1e2536,
+                roughness: 0.75,
+                metalness: 0.2,
+                transparent: true,
+                opacity: 0.82
+            });
+
+            const seedVal = Math.abs(Math.sin(cx * 91.7 + cz * 43.3));
+            const corners = [[-28, -28], [28, -28], [-28, 28], [28, 28]];
+            corners.forEach(([bx, bz], idx) => {
+                const h = 10 + ((seedVal * (idx + 3) * 19) % 26);
+                const geo = new THREE.BoxGeometry(18, h, 18);
+                const mesh = new THREE.Mesh(geo, bldMat);
+                mesh.position.set(bx, h / 2, bz);
+                mesh.add(new THREE.LineSegments(
+                    new THREE.EdgesGeometry(geo),
+                    new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.45 })
+                ));
+                group.add(mesh);
+            });
+
+            scene.add(group);
+            return group;
+        }
+
+        function updateRoadChunks(x, z) {
+            const blockSize = 96;
+            const cx = Math.round(x / blockSize);
+            const cz = Math.round(z / blockSize);
+            const keep = new Set();
+
+            for (let dx = -3; dx <= 3; dx++) {
+                for (let dz = -3; dz <= 3; dz++) {
+                    const key = `${cx + dx},${cz + dz}`;
+                    keep.add(key);
+                    if (!roadChunks.has(key)) {
+                        roadChunks.set(key, createRoadChunk(cx + dx, cz + dz));
+                    }
+                }
+            }
+
+            for (const [key, chunk] of roadChunks.entries()) {
+                if (!keep.has(key)) {
+                    scene.remove(chunk);
+                    roadChunks.delete(key);
+                }
+            }
+        }
+
+        /**
+         * REAL GPS TRACKING ONLY (ZERO FAKE AUTO-DRIVING)
+         */
+        function initRealGPS() {
+            const dot = document.getElementById('gps-indicator-dot');
+            const label = document.getElementById('gps-status-label');
+            const streetEl = document.getElementById('hud-street-name');
+            const modalCoords = document.getElementById('modal-gps-coords');
+
+            if (!('geolocation' in navigator)) {
+                state.gpsStatus = 'unavailable';
+                dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+                label.textContent = 'НЕТ GPS';
+                streetEl.textContent = 'Геолокация недоступна на устройстве';
+                modalCoords.textContent = 'Не поддерживается';
+                return;
+            }
+
+            navigator.geolocation.watchPosition(
+                (pos) => {
+                    const { latitude, longitude, speed, heading, accuracy } = pos.coords;
+                    state.gpsStatus = 'active';
+                    dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+                    label.textContent = `±${Math.round(accuracy)}М`;
+                    modalCoords.textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+
+                    if (state.originLat === null) {
+                        state.originLat = latitude;
+                        state.originLon = longitude;
+                        streetEl.textContent = `GPS активен • Точность ±${Math.round(accuracy)} м`;
+                    }
+
+                    state.currentLat = latitude;
+                    state.currentLon = longitude;
+
+                    const local = latLonToMeters(latitude, longitude);
+                    const deltaDist = Math.hypot(local.x - state.lastValidX, local.z - state.lastValidZ);
+                    const gpsSpeedKmh = (typeof speed === 'number' && !isNaN(speed) && speed >= 0.4)
+                        ? Math.round(speed * 3.6)
+                        : 0;
+
+                    // Update position and speed ONLY when real GPS movement is detected
+                    if (deltaDist >= 1.2 || gpsSpeedKmh >= 3) {
+                        if (deltaDist >= 1.2) {
+                            state.totalDistanceM += deltaDist;
+                            if (heading !== null && !isNaN(heading)) {
+                                state.targetHeadingRad = -(heading * Math.PI) / 180;
+                            } else {
+                                state.targetHeadingRad = Math.atan2(
+                                    local.x - state.lastValidX,
+                                    local.z - state.lastValidZ
+                                );
+                            }
+                            state.lastValidX = local.x;
+                            state.lastValidZ = local.z;
+                        }
+                        cobaltCarGroup.position.x = local.x;
+                        cobaltCarGroup.position.z = local.z;
+                        state.speedKmh = gpsSpeedKmh;
+                        streetEl.textContent = `Движение по GPS • Точность ±${Math.round(accuracy)} м`;
+                    } else {
+                        state.speedKmh = 0;
+                        streetEl.textContent = `Остановка • Точность ±${Math.round(accuracy)} м`;
+                    }
+
+                    document.getElementById('hud-speed-kmh').textContent = state.speedKmh;
+                    document.getElementById('hud-distance-m').textContent = Math.round(state.totalDistanceM);
+
+                    const signEl = document.getElementById('speed-limit-sign');
+                    signEl.classList.toggle('speed-sign-alert', state.speedKmh > state.speedLimitKmh);
+
+                    evaluateSavedPointsProximity();
+                },
+                (err) => {
+                    state.gpsStatus = err.code === 1 ? 'denied' : 'unavailable';
+                    state.speedKmh = 0;
+                    dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+                    label.textContent = err.code === 1 ? 'ЗАПРЕТ' : 'ОШИБКА';
+                    streetEl.textContent = err.code === 1
+                        ? 'Разрешите доступ к геолокации в настройках браузера'
+                        : 'Сигнал GPS временно недоступен';
+                    modalCoords.textContent = 'Нет доступа к геоданным';
+                    document.getElementById('hud-speed-kmh').textContent = '0';
+                },
+                {
+                    enableHighAccuracy: true,
+                    maximumAge: 1000,
+                    timeout: 12000
+                }
+            );
+        }
+
+        function latLonToMeters(lat, lon) {
+            if (state.originLat === null) return { x: 0, z: 0 };
+            const dLat = ((lat - state.originLat) * Math.PI) / 180;
+            const dLon = ((lon - state.originLon) * Math.PI) / 180;
+            const avgLat = ((lat + state.originLat) * 0.5 * Math.PI) / 180;
+            return {
+                x: dLon * EARTH_RADIUS_M * Math.cos(avgLat),
+                z: dLat * EARTH_RADIUS_M
+            };
+        }
+
+        function haversineMeters(lat1, lon1, lat2, lon2) {
+            const r1 = (lat1 * Math.PI) / 180;
+            const r2 = (lat2 * Math.PI) / 180;
+            const dLat = ((lat2 - lat1) * Math.PI) / 180;
+            const dLon = ((lon2 - lon1) * Math.PI) / 180;
+            const a =
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(r1) * Math.cos(r2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        /**
+         * AUTOMATIC CAMERA + AI OBJECT DETECTION (CARS & PEOPLE)
+         * Runs automatically on load without blocking road overlays.
+         */
+        async function startCameraAndAI() {
+            const video = document.getElementById('camera-feed');
+            const aiPill = document.getElementById('hud-ai-pill');
+            const modalAi = document.getElementById('modal-ai-status');
+
+            try {
+                modalAi.textContent = 'Запрос камеры...';
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: { ideal: 'environment' },
+                        width: { ideal: 640 },
+                        height: { ideal: 480 }
+                    },
+                    audio: false
+                });
+
+                video.srcObject = stream;
+                await video.play();
+
+                if (window.cocoSsd && !state.aiModel) {
+                    modalAi.textContent = 'Загрузка модели ИИ...';
+                    state.aiModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+                }
+
+                state.aiReady = true;
+                modalAi.textContent = 'Активно (Авто и Люди)';
+                aiPill.textContent = 'AI Авто: 0 • Люди: 0';
+                runAIDetectionLoop();
+            } catch (err) {
+                state.aiReady = false;
+                modalAi.textContent = 'Камера недоступна / требует разрешения';
+                aiPill.textContent = 'Камера: нет доступа';
+            }
+        }
+
+        async function runAIDetectionLoop() {
+            const video = document.getElementById('camera-feed');
+            const scratch = document.getElementById('ai-scratch-canvas');
+            const ctx = scratch.getContext('2d');
+            const aiPill = document.getElementById('hud-ai-pill');
+
+            if (state.aiReady && state.aiModel && !state.aiRunning && video.readyState === 4) {
+                state.aiRunning = true;
+                const w = video.videoWidth || 640;
+                const h = video.videoHeight || 480;
+                scratch.width = w;
+                scratch.height = h;
+                ctx.drawImage(video, 0, 0, w, h);
+
+                try {
+                    const predictions = await state.aiModel.detect(scratch);
+                    let cars = 0;
+                    let people = 0;
+                    let minDist = null;
+                    const projected = [];
+
+                    predictions.forEach((p) => {
+                        const isCar = ['car', 'truck', 'bus', 'motorcycle'].includes(p.class);
+                        const isPerson = p.class === 'person';
+                        if ((isCar || isPerson) && p.score >= 0.45) {
+                            if (isCar) cars++;
+                            if (isPerson) people++;
+
+                            const [bx, by, bw, bh] = p.bbox;
+                            const normX = ((bx + bw * 0.5) / w - 0.5) * 2; // -1..1
+                            const heightRatio = Math.max(0.08, Math.min(0.9, bh / h));
+                            const distM = THREE.MathUtils.clamp(4.0 / heightRatio, 4.5, 32.0);
+                            if (minDist === null || distM < minDist) {
+                                minDist = distM;
+                            }
+
+                            projected.push({
+                                isPerson,
+                                x: -normX * 7.5,
+                                z: distM
+                            });
+                        }
+                    });
+
+                    state.detectedCars = cars;
+                    state.detectedPeople = people;
+                    state.closestObjectMeters = minDist;
+                    aiPill.textContent = `AI Авто: ${cars} • Люди: ${people}`;
+
+                    renderDetectedObjectsIn3D(projected);
+                } catch (e) {
+                    // Ignore transient frame errors
+                }
+
+                state.aiRunning = false;
+            }
+
+            requestAnimationFrame(runAIDetectionLoop);
+        }
+
+        function renderDetectedObjectsIn3D(items) {
+            while (detectedMeshesGroup.children.length > 0) {
+                detectedMeshesGroup.remove(detectedMeshesGroup.children[0]);
+            }
+
+            items.forEach((item) => {
+                const holder = new THREE.Group();
+                holder.position.set(item.x, 0, item.z);
+
+                if (item.isPerson) {
+                    // Pedestrian marker + amber highlight frame
+                    const body = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.22, 0.26, 1.25, 10),
+                        new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: 0x78350f, emissiveIntensity: 0.35 })
+                    );
+                    body.position.y = 0.65;
+
+                    const head = new THREE.Mesh(
+                        new THREE.SphereGeometry(0.18, 12, 12),
+                        new THREE.MeshStandardMaterial({ color: 0xfef3c7 })
+                    );
+                    head.position.y = 1.45;
+
+                    const ring = new THREE.Mesh(
+                        new THREE.RingGeometry(0.45, 0.62, 24),
+                        new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+                    );
+                    ring.rotation.x = -Math.PI / 2;
+                    ring.position.y = 0.04;
+
+                    holder.add(body, head, ring);
+                } else {
+                    // Detected vehicle ahead + cyan wireframe bounding box
+                    const vehicle = new THREE.Mesh(
+                        new THREE.BoxGeometry(1.95, 1.25, 4.1),
+                        new THREE.MeshStandardMaterial({ color: 0x475569, transparent: true, opacity: 0.78 })
+                    );
+                    vehicle.position.y = 0.65;
+
+                    const boxWire = new THREE.LineSegments(
+                        new THREE.EdgesGeometry(new THREE.BoxGeometry(2.15, 1.42, 4.3)),
+                        new THREE.LineBasicMaterial({ color: 0x38bdf8 })
+                    );
+                    boxWire.position.y = 0.72;
+
+                    holder.add(vehicle, boxWire);
+                }
+
+                detectedMeshesGroup.add(holder);
+            });
+        }
+
+        /**
+         * LOCALSTORAGE MEMORY FOR RADARS & SPEED SIGNS (40 / 60 / 80)
+         */
+        function loadSavedPoints() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                state.points = raw ? JSON.parse(raw) : [];
+            } catch (e) {
+                state.points = [];
+            }
+            rebuildPointMarkers();
+            renderSavedPointsList();
+        }
+
+        function persistPoints() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(state.points));
+            } catch (e) {}
+            rebuildPointMarkers();
+            renderSavedPointsList();
+        }
+
+        function saveCurrentPoint(type, limitKmh) {
+            const point = {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                type, // 'sign' | 'radar'
+                limit: Number(limitKmh),
+                lat: state.currentLat,
+                lon: state.currentLon,
+                x: Number(cobaltCarGroup.position.x.toFixed(2)),
+                z: Number(cobaltCarGroup.position.z.toFixed(2)),
+                createdAt: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+            };
+
+            state.points.unshift(point);
+            persistPoints();
+            playChime(740, 0.11);
+            showToast(type === 'radar' ? `Радар (${point.limit} км/ч) сохранён` : `Знак ${point.limit} км/ч сохранён`);
+        }
+
+        function deleteSavedPoint(id) {
+            state.points = state.points.filter((p) => p.id !== id);
+            persistPoints();
+        }
+
+        function clearAllSavedPoints() {
+            state.points = [];
+            persistPoints();
+            showToast('Все точки очищены');
+        }
+
+        function rebuildPointMarkers() {
+            while (savedMarkersGroup.children.length > 0) {
+                savedMarkersGroup.remove(savedMarkersGroup.children[0]);
+            }
+
+            state.points.forEach((p) => {
+                let px = p.x || 0;
+                let pz = p.z || 0;
+                if (typeof p.lat === 'number' && typeof p.lon === 'number' && state.originLat !== null) {
+                    const m = latLonToMeters(p.lat, p.lon);
+                    px = m.x;
+                    pz = m.z;
+                }
+
+                const marker = new THREE.Group();
+                marker.position.set(px, 0, pz);
+
+                const beacon = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.35, 0.35, 3.2, 12),
+                    new THREE.MeshBasicMaterial({
+                        color: p.type === 'radar' ? 0xef4444 : 0xe6a84c,
+                        transparent: true,
+                        opacity: 0.72
+                    })
+                );
+                beacon.position.set(5.8, 1.6, 0);
+                marker.add(beacon);
+
+                savedMarkersGroup.add(marker);
+            });
+        }
+
+        function renderSavedPointsList() {
+            const listEl = document.getElementById('saved-points-list');
+            const countEl = document.getElementById('saved-points-count');
+            countEl.textContent = String(state.points.length);
+
+            if (state.points.length === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center py-6 text-xs text-slate-400 bg-slate-950/60 rounded-2xl border border-slate-800/80">
+                        Пока нет сохранённых точек. Нажмите 40 / 60 / 80 или + Радар.
+                    </div>
+                `;
+                return;
+            }
+
+            listEl.innerHTML = state.points.map((p) => {
+                const title = p.type === 'radar' ? `Радар • ${p.limit} км/ч` : `Знак скорости ${p.limit} км/ч`;
+                const coordText = (typeof p.lat === 'number' && typeof p.lon === 'number')
+                    ? `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)} • ${p.createdAt || ''}`
+                    : `Локальная точка • ${p.createdAt || ''}`;
+
+                return `
+                    <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-slate-950/85 border border-slate-800">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="text-base shrink-0">${p.type === 'radar' ? '📡' : '🛑'}</span>
+                            <div class="min-w-0">
+                                <div class="text-xs font-extrabold text-white truncate">${title}</div>
+                                <div class="text-[10px] text-slate-400 truncate">${coordText}</div>
+                            </div>
+                        </div>
+                        <button type="button" onclick="deleteSavedPoint(${p.id})" class="px-2 py-1 rounded-lg text-xs font-bold text-rose-400 hover:bg-rose-500/15 shrink-0">
+                            ✕
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function evaluateSavedPointsProximity() {
+            const banner = document.getElementById('alert-banner');
+            let nearestPoint = null;
+            let nearestMeters = 250;
+
+            state.points.forEach((p) => {
+                let d = Infinity;
+                if (typeof p.lat === 'number' && typeof p.lon === 'number' && state.currentLat !== null && state.currentLon !== null) {
+                    d = haversineMeters(state.currentLat, state.currentLon, p.lat, p.lon);
+                } else {
+                    d = Math.hypot(cobaltCarGroup.position.x - (p.x || 0), cobaltCarGroup.position.z - (p.z || 0));
+                }
+
+                if (d < nearestMeters) {
+                    nearestMeters = d;
+                    nearestPoint = p;
+                }
+            });
+
+            if (nearestPoint) {
+                const distRounded = Math.max(1, Math.round(nearestMeters));
+                state.speedLimitKmh = nearestPoint.limit;
+                document.getElementById('speed-limit-sign').textContent = String(nearestPoint.limit);
+
+                document.getElementById('alert-icon').textContent = nearestPoint.type === 'radar' ? '📡' : '🛑';
+                document.getElementById('alert-title').textContent = nearestPoint.type === 'radar'
+                    ? `Впереди радар (${nearestPoint.limit} км/ч)`
+                    : `Знак ограничения ${nearestPoint.limit} км/ч`;
+                document.getElementById('alert-subtitle').textContent = 'Сохранённая GPS-точка на маршруте';
+                document.getElementById('alert-distance').textContent = `${distRounded} м`;
+                banner.classList.remove('hidden');
+
+                if (state.activeAlertId !== nearestPoint.id) {
+                    state.activeAlertId = nearestPoint.id;
+                    playChime(880, 0.14);
+                }
+            } else {
+                state.activeAlertId = null;
+                banner.classList.add('hidden');
+            }
+        }
+
+        /**
+         * TAP-TO-TOGGLE CLEAN MAP / HUD VISIBILITY
+         */
+        function setHudVisibility(visible) {
+            state.hudVisible = visible;
+            const ids = ['top-hud', 'left-hud', 'right-hud', 'bottom-hud'];
+            ids.forEach((id) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.classList.toggle('hud-hidden', !visible);
+            });
+        }
+
+        function playChime(freq = 660, duration = 0.08) {
+            if (!state.soundEnabled) return;
+            try {
+                if (!audioCtx) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    audioCtx = new AudioContextClass();
+                }
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + duration);
+            } catch (e) {}
+        }
+
+        let toastTimer = null;
+        function showToast(message) {
+            const box = document.getElementById('toast-box');
+            box.textContent = message;
+            box.style.opacity = '1';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                box.style.opacity = '0';
+            }, 2000);
+        }
+
+        /**
+         * THREE.JS SCENE SETUP & RENDER LOOP
+         */
+        function initThreeScene() {
+            const canvas = document.getElementById('scene-canvas');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x090b10);
+            scene.fog = new THREE.FogExp2(0x090b10, 0.0042);
+
+            camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.5, 500);
+
+            renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+            clock = new THREE.Clock();
+
+            // Lighting tuned for glossy black body + amber-sand tail lights
+            scene.add(new THREE.AmbientLight(0xdbeafe, 0.85));
+
+            const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+            keyLight.position.set(35, 75, 45);
+            scene.add(keyLight);
+
+            const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.95);
+            rimLight.position.set(-45, 35, -50);
+            scene.add(rimLight);
+
+            const rearAmberPoint = new THREE.PointLight(0xe6a84c, 0.8, 12);
+            rearAmberPoint.position.set(0, 1.8, -4.2);
+            scene.add(rearAmberPoint);
+
+            buildChevroletCobalt3D();
+
+            detectedMeshesGroup = new THREE.Group();
+            cobaltCarGroup.add(detectedMeshesGroup);
+
+            savedMarkersGroup = new THREE.Group();
+            scene.add(savedMarkersGroup);
+
+            updateRoadChunks(0, 0);
+            loadSavedPoints();
+            bindUIEvents();
+            initRealGPS();
+            startCameraAndAI();
+
+            animate();
+        }
+
+        function updateCameraFollow(dt) {
+            const diff = state.targetHeadingRad - state.headingRad;
+            state.headingRad += diff * Math.min(1, dt * 6);
+            cobaltCarGroup.rotation.y = state.headingRad;
+
+            const baseDist = state.cameraMode3D ? 11.5 : 2.5;
+            const baseHeight = state.cameraMode3D ? 6.8 : 38.0;
+            const lookDist = state.cameraMode3D ? 11.0 : 2.5;
+
+            const dist = baseDist * state.zoom;
+            const height = Math.max(3.0, baseHeight * state.zoom + state.pitchOffset * 8);
+
+            const yaw = cobaltCarGroup.rotation.y + state.yawOffset;
+            const targetX = cobaltCarGroup.position.x - Math.sin(yaw) * dist;
+            const targetZ = cobaltCarGroup.position.z - Math.cos(yaw) * dist;
+
+            camera.position.lerp(new THREE.Vector3(targetX, height, targetZ), Math.min(1, dt * 7.5));
+            camera.lookAt(
+                cobaltCarGroup.position.x + Math.sin(cobaltCarGroup.rotation.y) * lookDist,
+                1.0,
+                cobaltCarGroup.position.z + Math.cos(cobaltCarGroup.rotation.y) * lookDist
+            );
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+
+            updateRoadChunks(cobaltCarGroup.position.x, cobaltCarGroup.position.z);
+            updateCameraFollow(dt);
+
+            renderer.render(scene, camera);
+        }
+
+        /**
+         * UI & TOUCH / POINTER EVENTS
+         */
+        function bindUIEvents() {
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            // Drag to orbit camera; short tap on canvas toggles full clean HUD visibility
+            const canvas = renderer.domElement;
+            let dragging = false;
+            let movedDist = 0;
+            let lastX = 0;
+            let lastY = 0;
+
+            canvas.addEventListener('pointerdown', (e) => {
+                dragging = true;
+                movedDist = 0;
+                lastX = e.clientX;
+                lastY = e.clientY;
+            });
+
+            window.addEventListener('pointermove', (e) => {
+                if (!dragging) return;
+                const dx = e.clientX - lastX;
+                const dy = e.clientY - lastY;
+                movedDist += Math.hypot(dx, dy);
+                lastX = e.clientX;
+                lastY = e.clientY;
+
+                if (movedDist > 6) {
+                    state.yawOffset -= dx * 0.0065;
+                    state.pitchOffset = THREE.MathUtils.clamp(state.pitchOffset + dy * 0.0035, -0.35, 1.1);
+                }
+            });
+
+            window.addEventListener('pointerup', () => {
+                if (!dragging) return;
+                dragging = false;
+                if (movedDist <= 6) {
+                    setHudVisibility(!state.hudVisible);
+                }
+            });
+
+            // Save speed sign (40 / 60 / 80) or radar
+            document.querySelectorAll('.save-point-btn').forEach((btn) => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    saveCurrentPoint(btn.dataset.saveType, btn.dataset.limit);
+                });
+            });
+
+            // Zoom & recenter
+            document.getElementById('btn-zoom-in').addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.zoom = Math.max(0.55, Number((state.zoom - 0.16).toFixed(2)));
+                playChime(620, 0.05);
+            });
+
+            document.getElementById('btn-zoom-out').addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.zoom = Math.min(2.2, Number((state.zoom + 0.16).toFixed(2)));
+                playChime(500, 0.05);
+            });
+
+            document.getElementById('btn-recenter-view').addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.yawOffset = 0;
+                state.pitchOffset = 0;
+                state.zoom = 1.0;
+                playChime(700, 0.06);
+                showToast('Вид центрирован');
+            });
+
+            // Toggle 3D / 2D camera mode
+            const btn2d3d = document.getElementById('btn-toggle-2d3d');
+            btn2d3d.addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.cameraMode3D = !state.cameraMode3D;
+                state.yawOffset = 0;
+                state.pitchOffset = 0;
+                btn2d3d.textContent = state.cameraMode3D ? '3D' : '2D';
+            });
+
+            // Sound toggle
+            document.getElementById('btn-toggle-sound').addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.soundEnabled = !state.soundEnabled;
+                document.getElementById('icon-sound-on').classList.toggle('hidden', !state.soundEnabled);
+                document.getElementById('icon-sound-off').classList.toggle('hidden', state.soundEnabled);
+            });
+
+            // Saved points modal
+            const modal = document.getElementById('points-modal');
+            document.getElementById('btn-open-drawer').addEventListener('click', (e) => {
+                e.stopPropagation();
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            });
+
+            document.getElementById('btn-close-modal').addEventListener('click', (e) => {
+                e.stopPropagation();
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            });
+
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) {
+                    modal.classList.add('hidden');
+                    modal.classList.remove('flex');
+                }
+            });
+
+            document.getElementById('btn-clear-all-points').addEventListener('click', (e) => {
+                e.stopPropagation();
+                clearAllSavedPoints();
+            });
+        }
+
+        window.addEventListener('DOMContentLoaded', initThreeScene);
+    </script>
+</body>
+</html>
